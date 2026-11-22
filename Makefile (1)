@@ -1,0 +1,29 @@
+# Makefile for the booklist application
+# Requires g++ and the Apache Xerces-C++ development package
+#   (Amazon Linux / RHEL: sudo yum install xerces-c-devel)
+#   (Ubuntu / Debian:     sudo apt install libxerces-c-dev)
+
+CXX      = g++
+CXXFLAGS = -std=c++17 -Wall -Wextra -O2
+LDLIBS   = -lxerces-c
+
+TARGET   = booklist
+SRCS     = booklist.cpp
+OBJS     = $(SRCS:.cpp=.o)
+XMLFILE  = catalog.xml
+
+.PHONY: all run clean
+
+all: $(TARGET)
+
+$(TARGET): $(OBJS)
+	$(CXX) $(CXXFLAGS) -o $@ $^ $(LDLIBS)
+
+%.o: %.cpp
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+run: $(TARGET)
+	./$(TARGET) $(XMLFILE)
+
+clean:
+	rm -f $(OBJS) $(TARGET)
