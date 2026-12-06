@@ -44,6 +44,26 @@ function Connect-Aws {
         if (-not $id) { Fail "AWS sign-in did not complete. Run 'aws login' in a Command Prompt, then deploy.bat again." }
     }
     Note "AWS: $($id -join '')"
+    Select-AllowedRegion
+}
+
+# Organization-managed accounts often allow only one region. Make sure AWS_REGION is one of them.
+function Select-AllowedRegion {
+    $probe = { param($r) Invoke-Native 'aws' @('ec2', 'describe-images', '--owners', 'self', '--region', $r,
+                                              '--query', 'Images[0].ImageId', '--output', 'text') -AllowFail }
+    if ($null -ne (& $probe $C.AWS_REGION)) { Note "Region: $($C.AWS_REGION)"; return }
+    $first = $script:LastNativeError
+    Warn "Region $($C.AWS_REGION) is not usable with this account - looking for one that is"
+    foreach ($r in @('us-east-2', 'us-east-1', 'us-west-2', 'us-west-1', 'ca-central-1', 'eu-west-1')) {
+        if ($r -eq $C.AWS_REGION) { continue }
+        if ($null -ne (& $probe $r)) {
+            Set-ConfigValue 'AWS_REGION' $r
+            $null = Invoke-Native 'aws' @('configure', 'set', 'region', $r)
+            Note "Using region $r (saved in swdv460.config)"
+            return
+        }
+    }
+    Fail "No usable AWS region found. Put your account's region in AWS_REGION in swdv460.config.`n$first"
 }
 
 function Connect-GitHub {

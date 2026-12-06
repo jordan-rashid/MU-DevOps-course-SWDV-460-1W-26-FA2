@@ -30,7 +30,7 @@ function Read-Config {
         if ($line -match '^\s*([A-Z_]+)\s*=\s*"([^"]*)"') { $c[$Matches[1]] = $Matches[2] }
     }
     $defaults = @{
-        AWS_REGION = 'us-east-1'; STACK_NAME = 'swdv460'; HOME_IP = 'auto'; INSTRUCTOR_IP = '203.0.113.10'
+        AWS_REGION = 'us-east-2'; STACK_NAME = 'swdv460'; HOME_IP = 'auto'; INSTRUCTOR_IP = '203.0.113.10'
         GITHUB_OWNER = 'jordan-rashid'; GITHUB_REPO = 'MU-DevOps-course-SWDV-460-1W-26-FA2'; GITHUB_BRANCH = 'main'
         STUDENT_NAME = 'Jordan Rashid'; INSTRUCTOR_NAME = 'Joseph Gradecki'
         REDHAT_INSTANCE_TYPE = 'auto'; WINDOWS_INSTANCE_TYPE = 'auto'; AVAILABILITY_ZONE = 'auto'

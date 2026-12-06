@@ -2,7 +2,8 @@
 # swdv460.config is in .gitignore and is never pushed. Keep every value in double quotes.
 # "auto" means the script works the value out for you.
 
-AWS_REGION="us-east-1"
+# Your AWS home region (your organization only allows this one). Checked automatically on every run.
+AWS_REGION="us-east-2"
 STACK_NAME="swdv460"
 
 # Who may reach SSH / RDP / Jenkins / Nexus.

@@ -61,6 +61,7 @@ The browser screenshots come from a hidden Microsoft Edge that signs in to Jenki
 
 | Setting | Default | Notes |
 |---|---|---|
+| `AWS_REGION` | us-east-2 | Your account's home region. Each run checks it can be used and finds an allowed one if not |
 | `HOME_IP` | 107.204.84.53 | Replaced automatically with this PC's current public IP |
 | `INSTRUCTOR_IP` | 203.0.113.10 | Sample; replace before grading |
 | `INSTRUCTOR_NAME` | Joseph Gradecki | Shown in both job descriptions |
