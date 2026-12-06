@@ -101,7 +101,7 @@ function Start-Browser {
 }
 
 function Invoke-Cdp([string] $Method, [hashtable] $Params = @{}, [switch] $Raw) {
-    $Cdp.Id++
+    $Cdp.Id = $Cdp.Id + 1
     $id = $Cdp.Id
     $json = @{ id = $id; method = $Method; params = $Params } | ConvertTo-Json -Depth 10 -Compress
     $bytes = [Text.Encoding]::UTF8.GetBytes($json)
@@ -117,7 +117,7 @@ function Invoke-Cdp([string] $Method, [hashtable] $Params = @{}, [switch] $Raw) 
         $text = [Text.Encoding]::UTF8.GetString($ms.ToArray())
         if ($text -notmatch ('^\{"id":' + $id + '[,}]')) { continue }   # skip events / other replies
         if ($text -match '^\{"id":\d+,"error"') { Write-BrowserLog "$Method error: $text"; throw "Browser command $Method failed: $text" }
-        if ($Raw) { return $text }
+        if ($Raw) { return [string] $text }
         return ($text | ConvertFrom-Json).result
     }
 }
@@ -143,14 +143,17 @@ function Save-PageScreenshot([string] $Path, [switch] $FullPage) {
         $null = Invoke-Cdp 'Emulation.setDeviceMetricsOverride' @{ width = 1440; height = $h; deviceScaleFactor = 1; mobile = $false }
         Start-Sleep -Seconds 1
     }
-    $raw = Invoke-Cdp 'Page.captureScreenshot' @{ format = 'png' } -Raw
+    # Join whatever comes back into one string (PowerShell 5.1 can hand back a list), then pull out the image
+    $raw = (@(Invoke-Cdp 'Page.captureScreenshot' @{ format = 'png' } -Raw) | ForEach-Object { [string] $_ }) -join ''
     if ($FullPage) { $null = Invoke-Cdp 'Emulation.clearDeviceMetricsOverride' }
-    if ($raw -match '"data":"([^"]+)"') {
-        [IO.File]::WriteAllBytes($Path, [Convert]::FromBase64String($Matches[1]))
+    $m = [regex]::Match($raw, '"data":"([^"]+)"')
+    if ($m.Success) {
+        [IO.File]::WriteAllBytes($Path, [Convert]::FromBase64String($m.Groups[1].Value))
         Note "Screenshot: $(Split-Path $Path -Leaf)"
         return $true
     }
     Warn "Screenshot failed: $Path"
+    Write-BrowserLog "Screenshot failed for $Path; reply started: $($raw.Substring(0, [math]::Min(200, $raw.Length)))"
     return $false
 }
 
@@ -324,6 +327,16 @@ function Save-NexusProof {
     Save-Text '06-nexus-artifacts.txt' 'Compiled xmlbooks executables stored in NexusOSS by Jenkins' $lines
 }
 
+function Save-Shot([string] $Url, [string] $File, [int] $Settle = 3, [switch] $FullPage) {
+    try {
+        Show-Page $Url $Settle
+        $null = Save-PageScreenshot (Join-Path $ProofDir $File) -FullPage:$FullPage
+    } catch {
+        Warn "Screenshot $File failed: $($_.Exception.Message)"
+        Write-BrowserLog "Shot $File FAILED: $($_.Exception.ToString()) $($_.InvocationInfo.PositionMessage)"
+    }
+}
+
 function Save-BrowserScreenshots($Builds) {
     if (-not (Start-Browser)) { return }
     try {
@@ -334,13 +347,13 @@ function Save-BrowserScreenshots($Builds) {
         $pw = $C.JENKINS_ADMIN_PASSWORD
         $null = Invoke-PageScript "(function(){var u=document.querySelector('input[name=j_username]');var p=document.querySelector('input[name=j_password]');if(!u||!p){return 'no-form';}u.value='admin';p.value='$pw';p.form.submit();return 'ok';})()"
         Start-Sleep -Seconds 5
-        Show-Page $jenkins;                                   $null = Save-PageScreenshot (Join-Path $ProofDir '10-jenkins-dashboard.png')
-        Show-Page (Get-JobUrl $manual);                       $null = Save-PageScreenshot (Join-Path $ProofDir '11-jenkins-manual-job.png')
-        if ($Builds.ManualBuild) { Show-Page ((Get-JobUrl $manual) + "$($Builds.ManualBuild)/console"); $null = Save-PageScreenshot (Join-Path $ProofDir '12-jenkins-manual-console.png') -FullPage }
-        Show-Page (Get-JobUrl $auto);                         $null = Save-PageScreenshot (Join-Path $ProofDir '13-jenkins-automated-job.png')
-        if ($Builds.AutoBuild) { Show-Page ((Get-JobUrl $auto) + "$($Builds.AutoBuild)/console"); $null = Save-PageScreenshot (Join-Path $ProofDir '14-jenkins-automated-console.png') -FullPage }
-        Show-Page ((Get-JobUrl $auto) + 'configure') 5;       $null = Save-PageScreenshot (Join-Path $ProofDir '15-jenkins-automated-job-config.png') -FullPage
-        Show-Page "${jenkins}manage/credentials/";            $null = Save-PageScreenshot (Join-Path $ProofDir '16-jenkins-nexus-credentials.png')
+        Save-Shot $jenkins '10-jenkins-dashboard.png'
+        Save-Shot (Get-JobUrl $manual) '11-jenkins-manual-job.png'
+        if ($Builds.ManualBuild) { Save-Shot ((Get-JobUrl $manual) + "$($Builds.ManualBuild)/console") '12-jenkins-manual-console.png' -FullPage }
+        Save-Shot (Get-JobUrl $auto) '13-jenkins-automated-job.png'
+        if ($Builds.AutoBuild) { Save-Shot ((Get-JobUrl $auto) + "$($Builds.AutoBuild)/console") '14-jenkins-automated-console.png' -FullPage }
+        Save-Shot ((Get-JobUrl $auto) + 'configure') '15-jenkins-automated-job-config.png' 5 -FullPage
+        Save-Shot "${jenkins}manage/credentials/" '16-jenkins-nexus-credentials.png'
 
         # Nexus: send the admin credentials with every request, and also open a UI session
         $nexus = Get-StackOutput 'NexusUrl'
@@ -350,8 +363,8 @@ function Save-BrowserScreenshots($Builds) {
         Show-Page $nexus 6
         $npw = $C.NEXUS_ADMIN_PASSWORD
         $null = Invoke-PageScript "fetch('/service/rapture/session',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/x-www-form-urlencoded','X-Nexus-UI':'true','X-Requested-With':'XMLHttpRequest'},body:'username='+encodeURIComponent(btoa('admin'))+'&password='+encodeURIComponent(btoa('$npw'))}).then(function(r){return r.status;}).catch(function(e){return String(e);})"
-        Show-Page "${nexus}#browse/browse:swdv460-raw" 8;    $null = Save-PageScreenshot (Join-Path $ProofDir '17-nexus-swdv460-raw.png')
-        Show-Page "${nexus}service/rest/v1/search/assets?repository=swdv460-raw" 2; $null = Save-PageScreenshot (Join-Path $ProofDir '18-nexus-artifacts-api.png') -FullPage
+        Save-Shot "${nexus}#browse/browse:swdv460-raw" '17-nexus-swdv460-raw.png' 8
+        Save-Shot "${nexus}service/rest/v1/search/assets?repository=swdv460-raw" '18-nexus-artifacts-api.png' 2 -FullPage
     } catch {
         Warn "Browser screenshots stopped early: $($_.Exception.Message)"
         Write-BrowserLog "FAILED: $($_.Exception.ToString())"
