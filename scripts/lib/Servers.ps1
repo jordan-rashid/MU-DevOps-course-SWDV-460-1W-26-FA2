@@ -80,7 +80,16 @@ function Invoke-SsmPowerShell([string] $InstanceId, [string[]] $Commands, [int] 
 }
 
 function Start-WindowsSetupAgain([string] $InstanceId) {
+    # Fetch the newest setup script first (pinned to the pushed commit, so no stale cache), then run it
+    $ref = $C.GITHUB_BRANCH
+    if ($script:WorkTree) {
+        $sha = (Invoke-Native 'git' @('-C', $WorkTree, 'rev-parse', 'HEAD') -AllowFail) -join ''
+        if ($sha -match '^[0-9a-f]{40}$') { $ref = $sha }
+    }
+    $url = "https://raw.githubusercontent.com/$($C.GITHUB_OWNER)/$($C.GITHUB_REPO)/$ref/infra/windows/setup-windows.ps1"
     $null = Invoke-SsmPowerShell $InstanceId @(
+        '[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12',
+        "Invoke-WebRequest -UseBasicParsing -Uri '$url' -OutFile C:\swdv460\setup-windows.ps1",
         "& C:\swdv460\setup-windows.ps1 -NexusAdminPassword '$($C.NEXUS_ADMIN_PASSWORD)'") 7200 -NoWait
 }
 

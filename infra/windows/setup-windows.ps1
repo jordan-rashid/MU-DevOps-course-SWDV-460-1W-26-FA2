@@ -89,8 +89,10 @@ Copy-Item "$WorkDir\verify-gcc-cygwin.bat" 'C:\Users\Public\Desktop\Verify gcc (
 Copy-Item "$WorkDir\verify-gcc-cygwin.bat" 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\StartUp\Verify gcc (Cygwin).bat' -Force
 
 # Keep Server Manager from popping up over it at sign-in
-New-Item -Path 'HKLM:\SOFTWARE\Microsoft\ServerManager' -Force | Out-Null
-New-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\ServerManager' -Name DoNotOpenServerManagerAtLogon -Value 1 -PropertyType DWord -Force | Out-Null
+# (New-Item -Force would try to replace the existing key, so only create it when missing)
+$smKey = 'HKLM:\SOFTWARE\Microsoft\ServerManager'
+if (-not (Test-Path $smKey)) { New-Item -Path $smKey | Out-Null }
+Set-ItemProperty -Path $smKey -Name DoNotOpenServerManagerAtLogon -Value 1 -Type DWord
 Get-ScheduledTask -TaskName ServerManager -ErrorAction SilentlyContinue | Disable-ScheduledTask -ErrorAction SilentlyContinue | Out-Null
 
 # cmd.exe does the redirection: PowerShell 5.1 turns redirected native stderr into terminating errors
