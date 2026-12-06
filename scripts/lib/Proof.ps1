@@ -5,22 +5,38 @@
 
 # ------------------------------------------------------------------ window screenshots
 function Initialize-ScreenTools {
-    if (-not ('SwdvWin' -as [type])) {
+    if (-not ('SwdvWin2' -as [type])) {
         Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
-public static class SwdvWin {
+public static class SwdvWin2 {
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder text, int max);
+    public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc callback, IntPtr lParam);
+    // First visible top-level window whose title contains the text (console, Windows Terminal, any app)
+    public static IntPtr FindWindowByTitle(string part) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows(delegate(IntPtr h, IntPtr l) {
+            if (!IsWindowVisible(h)) return true;
+            var sb = new System.Text.StringBuilder(512);
+            GetWindowText(h, sb, 512);
+            if (sb.ToString().IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0) { found = h; return false; }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
 }
 '@
     }
     Add-Type -AssemblyName System.Drawing
-    $null = [SwdvWin]::SetProcessDPIAware()
+    $null = [SwdvWin2]::SetProcessDPIAware()
 }
 
 function Wait-WindowHandle([System.Diagnostics.Process] $Process, [int] $Seconds = 60) {
@@ -35,12 +51,12 @@ function Wait-WindowHandle([System.Diagnostics.Process] $Process, [int] $Seconds
 
 function Save-WindowScreenshot([IntPtr] $Handle, [string] $Path) {
     if ($Handle -eq [IntPtr]::Zero) { return $false }
-    $null = [SwdvWin]::ShowWindow($Handle, 9)        # restore if minimized
-    $null = [SwdvWin]::BringWindowToTop($Handle)
-    $null = [SwdvWin]::SetForegroundWindow($Handle)
+    $null = [SwdvWin2]::ShowWindow($Handle, 9)        # restore if minimized
+    $null = [SwdvWin2]::BringWindowToTop($Handle)
+    $null = [SwdvWin2]::SetForegroundWindow($Handle)
     Start-Sleep -Seconds 2
-    $r = New-Object SwdvWin+RECT
-    $null = [SwdvWin]::GetWindowRect($Handle, [ref] $r)
+    $r = New-Object SwdvWin2+RECT
+    $null = [SwdvWin2]::GetWindowRect($Handle, [ref] $r)
     $w = $r.Right - $r.Left; $h = $r.Bottom - $r.Top
     if ($w -le 0 -or $h -le 0) { return $false }
     $bmp = New-Object Drawing.Bitmap $w, $h
@@ -64,12 +80,16 @@ function Start-Browser {
         '--window-size=1440,960', 'about:blank')
     $page = $null
     for ($i = 0; $i -lt 30 -and -not $page; $i++) {
-        try { $page = @(Invoke-RestMethod -UseBasicParsing -Uri "http://127.0.0.1:$port/json/list") | Where-Object { $_.type -eq 'page' } | Select-Object -First 1 } catch { }
+        try {
+            $targets = Invoke-RestMethod -UseBasicParsing -Uri "http://127.0.0.1:$port/json/list"
+            $page = $null
+            foreach ($t in $targets) { if (-not $page -and $t.type -eq 'page' -and $t.webSocketDebuggerUrl) { $page = $t } }
+        } catch { }
         if (-not $page) { Start-Sleep -Seconds 1 }
     }
     if (-not $page) { Warn 'Headless Edge did not start - skipping browser screenshots'; return $false }
     $ws = New-Object System.Net.WebSockets.ClientWebSocket
-    $ws.ConnectAsync([uri] $page.webSocketDebuggerUrl, [Threading.CancellationToken]::None).GetAwaiter().GetResult()
+    $ws.ConnectAsync([uri] ([string] $page.webSocketDebuggerUrl), [Threading.CancellationToken]::None).GetAwaiter().GetResult()
     $script:Cdp = @{ Proc = $proc; Ws = $ws; Id = 0 }
     return $true
 }
@@ -202,10 +222,16 @@ function Save-LinuxGccProof {
     # Real screenshot: a console window running the same check over SSH
     $ssh = Get-SshExe; $key = Get-KeyFile 'redhat'; $known = Join-Path $KeysDir 'known_hosts'
     $ip = Get-StackOutput 'RedHatPublicIp'
-    $cmd = "mode con: cols=120 lines=60 & title SWDV 460 - gcc on RedHat ($ip) & `"$ssh`" -i `"$key`" -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=`"$known`" ec2-user@$ip ./verify-gcc.sh"
-    $p = Start-Process conhost.exe -ArgumentList "cmd.exe /k $cmd" -PassThru
-    $hWnd = Wait-WindowHandle $p 30
+    $title = "SWDV460-gcc-on-RedHat-$ip"
+    # The window closes itself after 60 seconds; it may open as a console or as a Windows Terminal tab
+    $cmd = "mode con: cols=120 lines=60 & title $title & `"$ssh`" -i `"$key`" -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=`"$known`" ec2-user@$ip ./verify-gcc.sh & title $title & timeout /t 60 /nobreak >nul"
+    $p = Start-Process cmd.exe -ArgumentList "/c $cmd" -PassThru -WindowStyle Normal
     Start-Sleep -Seconds 25
+    $hWnd = [IntPtr]::Zero
+    for ($i = 0; $i -lt 10 -and $hWnd -eq [IntPtr]::Zero; $i++) {
+        $hWnd = [SwdvWin2]::FindWindowByTitle($title)
+        if ($hWnd -eq [IntPtr]::Zero) { Start-Sleep -Seconds 2 }
+    }
     if (Save-WindowScreenshot $hWnd (Join-Path $ProofDir '01-linux-gcc-and-app.png')) { Note 'Screenshot: 01-linux-gcc-and-app.png' }
     else { Warn 'Could not capture the SSH window' }
     Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue

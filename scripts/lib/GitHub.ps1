@@ -30,8 +30,8 @@ function Publish-KitToGitHub {
     if (-not $info.permissions.push) { Fail "$GitHubLogin cannot push to $repo." }
     $script:CanManageHooks = [bool] $info.permissions.admin
 
-    $branches = ((Invoke-Native 'gh' @('api', "repos/$repo/branches")) -join "`n") | ConvertFrom-Json
-    $isEmpty  = (@($branches).Count -eq 0)
+    $branches = ConvertFrom-JsonList (Invoke-Native 'gh' @('api', "repos/$repo/branches"))
+    $isEmpty  = ($branches.Count -eq 0)
     if (-not $isEmpty -and $info.default_branch -and $info.default_branch -ne $C.GITHUB_BRANCH) {
         Note "Using the repo's default branch '$($info.default_branch)'"
         Set-ConfigValue 'GITHUB_BRANCH' $info.default_branch
@@ -88,7 +88,7 @@ function Publish-KitToGitHub {
 function Set-GitHubWebhook([string] $HookUrl) {
     $repo = "$($C.GITHUB_OWNER)/$($C.GITHUB_REPO)"
     if (-not $CanManageHooks) { Warn "You are not an admin of $repo; ask the owner to add a push webhook to $HookUrl"; return }
-    $hooks = @(((Invoke-Native 'gh' @('api', "repos/$repo/hooks")) -join "`n") | ConvertFrom-Json)
+    $hooks = ConvertFrom-JsonList (Invoke-Native 'gh' @('api', "repos/$repo/hooks"))
     # Remove webhooks left over from earlier deployments (old IP addresses)
     foreach ($h in $hooks) {
         if ($h.config.url -like '*:8080/github-webhook/' -and $h.config.url -ne $HookUrl) {
@@ -109,7 +109,7 @@ function Remove-GitHubWebhooks {
     $repo = "$($C.GITHUB_OWNER)/$($C.GITHUB_REPO)"
     $json = Invoke-Native 'gh' @('api', "repos/$repo/hooks") -AllowFail
     if ($null -eq $json) { return }
-    foreach ($h in @(($json -join "`n") | ConvertFrom-Json)) {
+    foreach ($h in (ConvertFrom-JsonList $json)) {
         if ($h.config.url -like '*:8080/github-webhook/') {
             $null = Invoke-Native 'gh' @('api', '-X', 'DELETE', "repos/$repo/hooks/$($h.id)") -AllowFail
             Note "Removed webhook $($h.config.url)"
@@ -126,5 +126,5 @@ function Get-WebhookDeliveries {
     if (-not $script:HookId) { return @() }
     $json = Invoke-Native 'gh' @('api', "repos/$($C.GITHUB_OWNER)/$($C.GITHUB_REPO)/hooks/$HookId/deliveries") -AllowFail
     if ($null -eq $json) { return @() }
-    return @(($json -join "`n") | ConvertFrom-Json)
+    return (ConvertFrom-JsonList $json)   # unrolled, so callers can pipe the deliveries
 }

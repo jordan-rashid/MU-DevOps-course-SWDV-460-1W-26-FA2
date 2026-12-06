@@ -130,3 +130,12 @@ function Format-Elapsed([datetime] $Start) {
     $t = (Get-Date) - $Start
     return ('{0:00}:{1:00}' -f [math]::Floor($t.TotalMinutes), $t.Seconds)
 }
+
+# Parses JSON text; arrays come back as flat lists (PowerShell 5.1 returns them as one nested object)
+function ConvertFrom-JsonList($Text) {
+    if ($Text -is [array]) { $Text = $Text -join "`n" }
+    $parsed = $Text | ConvertFrom-Json
+    $list = @()
+    foreach ($item in $parsed) { $list += $item }
+    return ,$list
+}
