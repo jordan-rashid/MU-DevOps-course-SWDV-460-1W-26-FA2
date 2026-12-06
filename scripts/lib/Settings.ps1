@@ -36,14 +36,17 @@ function Resolve-Settings {
     # Instance types and AZ: keep what an existing stack uses (changing them would restart or replace servers)
     if ($StackExists) {
         foreach ($pair in @(@('REDHAT_INSTANCE_TYPE', 'RedHatInstanceType'), @('WINDOWS_INSTANCE_TYPE', 'WindowsInstanceType'), @('AVAILABILITY_ZONE', 'AvailabilityZone'))) {
-            if ($C[$pair[0]] -eq 'auto') { $C[$pair[0]] = $existing[$pair[1]] }
+            if ($C[$pair[0]] -eq 'auto' -and $existing[$pair[1]]) { $C[$pair[0]] = $existing[$pair[1]] }
         }
+        if ($existing['EnableSsm']) { $C.ENABLE_SSM = $existing['EnableSsm'] }
         $script:RedHatAmi = $existing['RedHatAmiId']
     }
     if ($C.REDHAT_INSTANCE_TYPE -eq 'auto' -or $C.WINDOWS_INSTANCE_TYPE -eq 'auto') {
-        $eligible = @(((Invoke-Aws @('ec2', 'describe-instance-types', '--filters', 'Name=free-tier-eligible,Values=true',
-                       '--query', 'InstanceTypes[].InstanceType', '--output', 'text')) -join ' ') -split '\s+' | Where-Object { $_ })
-        if ($eligible.Count -eq 0) { Warn 'No free-tier instance types reported for this account - using t3.micro (may cost money)' }
+        $list = Invoke-Aws @('ec2', 'describe-instance-types', '--filters', 'Name=free-tier-eligible,Values=true',
+                             '--query', 'InstanceTypes[].InstanceType', '--output', 'text') -AllowFail
+        $eligible = @(($list -join ' ') -split '\s+' | Where-Object { $_ })
+        if ($null -eq $list) { Note 'This account does not allow listing instance types - starting with t3.micro (stepped down automatically if refused)' }
+        elseif ($eligible.Count -eq 0) { Warn 'No free-tier instance types reported for this account - using t3.micro (may cost money)' }
         $pick = {
             param($prefs)
             foreach ($t in $prefs) { if ($eligible -contains $t) { return $t } }
@@ -56,7 +59,7 @@ function Resolve-Settings {
         $types = @($C.WINDOWS_INSTANCE_TYPE, $C.REDHAT_INSTANCE_TYPE) | Select-Object -Unique
         $rows = Invoke-Aws @('ec2', 'describe-instance-type-offerings', '--location-type', 'availability-zone',
                              '--filters', "Name=instance-type,Values=$($types -join ',')",
-                             '--query', 'InstanceTypeOfferings[].[InstanceType,Location]', '--output', 'text')
+                             '--query', 'InstanceTypeOfferings[].[InstanceType,Location]', '--output', 'text') -AllowFail
         $byAz = @{}
         foreach ($r in $rows) {
             $f = $r -split '\s+'
@@ -65,7 +68,10 @@ function Resolve-Settings {
             $byAz[$f[1]] += $f[0]
         }
         $az = $byAz.Keys | Sort-Object | Where-Object { (@($byAz[$_] | Select-Object -Unique)).Count -ge $types.Count } | Select-Object -First 1
-        if (-not $az) { Fail "No availability zone in $($C.AWS_REGION) offers $($types -join ' and ')." }
+        if (-not $az -and $null -eq $rows) {
+            # Lookup blocked: let CloudFormation use the region's first zone
+            $az = 'auto'
+        } elseif (-not $az) { Fail "No availability zone in $($C.AWS_REGION) offers $($types -join ' and ')." }
         $C.AVAILABILITY_ZONE = $az
     }
     Note "RedHat: $($C.REDHAT_INSTANCE_TYPE)   Windows: $($C.WINDOWS_INSTANCE_TYPE)   Zone: $($C.AVAILABILITY_ZONE)"
@@ -84,8 +90,8 @@ function Import-StackSettings {
     $existing = Get-ExistingStackParameters
     if ($existing.Count -eq 0) { Fail "Stack '$($C.STACK_NAME)' does not exist yet. Run deploy.bat first." }
     $map = @{ REDHAT_INSTANCE_TYPE = 'RedHatInstanceType'; WINDOWS_INSTANCE_TYPE = 'WindowsInstanceType'
-              AVAILABILITY_ZONE = 'AvailabilityZone'; HOME_IP = 'HomeIp'; INSTRUCTOR_IP = 'InstructorIp' }
-    foreach ($k in $map.Keys) { $C[$k] = $existing[$map[$k]] }
+              AVAILABILITY_ZONE = 'AvailabilityZone'; HOME_IP = 'HomeIp'; INSTRUCTOR_IP = 'InstructorIp'; ENABLE_SSM = 'EnableSsm' }
+    foreach ($k in $map.Keys) { if ($existing[$map[$k]]) { $C[$k] = $existing[$map[$k]] } }
     foreach ($k in 'JENKINS_ADMIN_PASSWORD', 'NEXUS_ADMIN_PASSWORD') {
         if ($C[$k] -notmatch $PwPattern) { Fail "$k is missing from swdv460.config; put the password used for this stack back." }
     }

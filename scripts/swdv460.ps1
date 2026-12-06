@@ -23,32 +23,62 @@ param([ValidateSet('deploy', 'status', 'proof', 'destroy')] [string] $Command = 
 $script:C = Read-Config
 $script:StartTime = Get-Date
 
+function Get-SmallerType([string] $Type) {
+    $order = @('m7i-flex.large', 'c7i-flex.large', 't3.small', 't3.micro', 't2.micro')
+    $i = [array]::IndexOf($order, $Type)
+    if ($i -lt 0 -or $i -ge $order.Count - 1) { return $null }
+    return $order[$i + 1]
+}
+
+# Deploys the stack; adapts automatically to accounts that block IAM roles or some instance types
 function Invoke-StackDeploy {
     $stack = $C.STACK_NAME
-    $status = (Invoke-Aws @('cloudformation', 'describe-stacks', '--stack-name', $stack,
-                            '--query', 'Stacks[0].StackStatus', '--output', 'text') -AllowFail) -join ''
-    if ($status -eq 'ROLLBACK_COMPLETE') {
-        Warn "Stack $stack failed on an earlier first attempt - deleting it before trying again"
-        $null = Invoke-Aws @('cloudformation', 'delete-stack', '--stack-name', $stack)
-        $null = Invoke-Aws @('cloudformation', 'wait', 'stack-delete-complete', '--stack-name', $stack)
-        $script:StackExists = $false
+    for ($attempt = 1; $attempt -le 6; $attempt++) {
+        $status = (Invoke-Aws @('cloudformation', 'describe-stacks', '--stack-name', $stack,
+                                '--query', 'Stacks[0].StackStatus', '--output', 'text') -AllowFail) -join ''
+        if ($status -eq 'ROLLBACK_COMPLETE' -or $status -eq 'ROLLBACK_FAILED') {
+            Note "Removing the failed first attempt of stack '$stack'"
+            $null = Invoke-Aws @('cloudformation', 'delete-stack', '--stack-name', $stack)
+            $null = Invoke-Aws @('cloudformation', 'wait', 'stack-delete-complete', '--stack-name', $stack)
+        }
+        $az = if ($C.AVAILABILITY_ZONE -eq 'auto') { '' } else { $C.AVAILABILITY_ZONE }
+        Info "Creating/updating AWS CloudFormation stack '$stack' (about 5 minutes)"
+        Note "RedHat $($C.REDHAT_INSTANCE_TYPE), Windows $($C.WINDOWS_INSTANCE_TYPE), Systems Manager role: $($C.ENABLE_SSM)"
+        & aws cloudformation deploy --region $C.AWS_REGION --stack-name $stack --template-file $Template `
+            --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset --parameter-overrides `
+            "HomeIp=$($C.HOME_IP)" "InstructorIp=$($C.INSTRUCTOR_IP)" `
+            "GitHubOwner=$($C.GITHUB_OWNER)" "GitHubRepo=$($C.GITHUB_REPO)" "GitHubBranch=$($C.GITHUB_BRANCH)" `
+            "RedHatAmiId=$RedHatAmi" "AvailabilityZone=$az" `
+            "RedHatInstanceType=$($C.REDHAT_INSTANCE_TYPE)" "WindowsInstanceType=$($C.WINDOWS_INSTANCE_TYPE)" `
+            "JenkinsAdminPassword=$($C.JENKINS_ADMIN_PASSWORD)" "NexusAdminPassword=$($C.NEXUS_ADMIN_PASSWORD)" `
+            "EnableSsm=$($C.ENABLE_SSM)" "AcceptNexusEula=false" `
+            "StudentName=$($C.STUDENT_NAME)" "InstructorName=$($C.INSTRUCTOR_NAME)"
+        if ($LASTEXITCODE -eq 0) { $script:StackOutputs = $null; return }
+
+        $reasons = (Invoke-Aws @('cloudformation', 'describe-stack-events', '--stack-name', $stack, '--max-items', '40',
+                    '--query', 'StackEvents[?contains(ResourceStatus, `FAILED`)].[LogicalResourceId,ResourceStatusReason]',
+                    '--output', 'text') -AllowFail) -join "`n"
+        Write-Host $reasons -ForegroundColor DarkYellow
+
+        if ($C.ENABLE_SSM -eq 'true' -and $reasons -match '(?im)^(InstanceRole|InstanceProfile)\s.*(not authorized|denied|explicit deny)') {
+            Warn 'This AWS account does not allow creating IAM roles - trying again without the Systems Manager role'
+            Set-ConfigValue 'ENABLE_SSM' 'false'
+            continue
+        }
+        $changed = $false
+        foreach ($pair in @(@('WindowsInstance', 'WINDOWS_INSTANCE_TYPE'), @('RedHatInstance', 'REDHAT_INSTANCE_TYPE'))) {
+            if ($reasons -match "(?im)^$($pair[0])\s.*(not authorized|explicit deny|UnauthorizedOperation|not supported|Unsupported|InsufficientInstanceCapacity|instance type)") {
+                $smaller = Get-SmallerType $C[$pair[1]]
+                if ($smaller) {
+                    Warn "$($pair[0]) type $($C[$pair[1]]) was refused - trying $smaller"
+                    $C[$pair[1]] = $smaller; $changed = $true
+                }
+            }
+        }
+        if ($changed) { continue }
+        Fail 'The AWS stack could not be created/updated. The reasons are listed above - send them to me if they are not clear.'
     }
-    Info "Creating/updating AWS CloudFormation stack '$stack' (about 5 minutes)"
-    & aws cloudformation deploy --region $C.AWS_REGION --stack-name $stack --template-file $Template `
-        --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset --parameter-overrides `
-        "HomeIp=$($C.HOME_IP)" "InstructorIp=$($C.INSTRUCTOR_IP)" `
-        "GitHubOwner=$($C.GITHUB_OWNER)" "GitHubRepo=$($C.GITHUB_REPO)" "GitHubBranch=$($C.GITHUB_BRANCH)" `
-        "RedHatAmiId=$RedHatAmi" "AvailabilityZone=$($C.AVAILABILITY_ZONE)" `
-        "RedHatInstanceType=$($C.REDHAT_INSTANCE_TYPE)" "WindowsInstanceType=$($C.WINDOWS_INSTANCE_TYPE)" `
-        "JenkinsAdminPassword=$($C.JENKINS_ADMIN_PASSWORD)" "NexusAdminPassword=$($C.NEXUS_ADMIN_PASSWORD)" `
-        "AcceptNexusEula=false" "StudentName=$($C.STUDENT_NAME)" "InstructorName=$($C.INSTRUCTOR_NAME)"
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host ''
-        & aws cloudformation describe-stack-events --region $C.AWS_REGION --stack-name $stack --max-items 40 `
-            --query 'StackEvents[?contains(ResourceStatus, `FAILED`)].[LogicalResourceId,ResourceStatusReason]' --output table
-        Fail 'The AWS stack could not be created/updated. The reasons are listed above.'
-    }
-    $script:StackOutputs = $null   # re-read outputs
+    Fail 'The AWS stack still failed after several automatic adjustments.'
 }
 
 function Write-AccessInfo([string] $WindowsPassword) {

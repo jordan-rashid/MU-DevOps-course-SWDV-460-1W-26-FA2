@@ -33,3 +33,7 @@ NEXUS_ADMIN_PASSWORD=""
 # "ask" shows you the Nexus Community Edition license during deploy and asks you to type yes.
 # "true" accepts it without asking (only if you have already read it).
 ACCEPT_NEXUS_EULA="ask"
+
+# "true" adds an IAM role so the script can follow Windows setup through AWS Systems Manager.
+# Switched to "false" automatically if your AWS account does not allow creating IAM roles.
+ENABLE_SSM="true"

@@ -34,7 +34,7 @@ function Read-Config {
         GITHUB_OWNER = 'jordan-rashid'; GITHUB_REPO = 'MU-DevOps-course-SWDV-460-1W-26-FA2'; GITHUB_BRANCH = 'main'
         STUDENT_NAME = 'Jordan Rashid'; INSTRUCTOR_NAME = 'Joseph Gradecki'
         REDHAT_INSTANCE_TYPE = 'auto'; WINDOWS_INSTANCE_TYPE = 'auto'; AVAILABILITY_ZONE = 'auto'
-        ACCEPT_NEXUS_EULA = 'ask'
+        ACCEPT_NEXUS_EULA = 'ask'; ENABLE_SSM = 'true'
     }
     foreach ($k in $defaults.Keys) { if (-not $c[$k]) { $c[$k] = $defaults[$k] } }
     return $c
@@ -67,7 +67,8 @@ function Invoke-Native {
     $all = & $Exe @Arguments 2>&1
     $code = $LASTEXITCODE
     $out = @($all | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { "$_" })
-    $err = @($all | Where-Object { $_ -is   [System.Management.Automation.ErrorRecord] } | ForEach-Object { "$_" })
+    $err = @($all | Where-Object { $_ -is   [System.Management.Automation.ErrorRecord] } | ForEach-Object { "$_" } |
+             Where-Object { $_ -and $_ -ne 'System.Management.Automation.RemoteException' })
     $script:LastNativeError = ($err -join "`n")
     if ($code -ne 0) {
         if ($AllowFail) { return $null }

@@ -104,7 +104,20 @@ function Wait-ForSetup([int] $MaxMinutes = 100, [switch] $Once) {
                 $rhRetried = $true; $rh = 'RUNNING'
             }
         }
-        if ($win -ne 'DONE' -and ((Get-Date) - $lastWin).TotalSeconds -ge 55) {
+        if ($win -ne 'DONE' -and ((Get-Date) - $lastWin).TotalSeconds -ge 55 -and $C.ENABLE_SSM -ne 'true') {
+            # No Systems Manager on this account: judge progress from Nexus itself
+            $lastWin = Get-Date
+            $nexus = Get-StackOutput 'NexusUrl'
+            if ((Get-HttpCode "${nexus}service/rest/v1/status") -ne 200) {
+                $win = 'RUNNING'; $winLine = 'installing Cygwin and Nexus (Nexus not answering yet)'
+            } else {
+                try {
+                    $null = Invoke-Http -Uri "${nexus}service/rest/v1/repositories/swdv460-raw" -Headers (Get-BasicAuthHeader 'admin' $C.NEXUS_ADMIN_PASSWORD)
+                    $win = 'DONE'; $winLine = 'Nexus configured'
+                } catch { $win = 'RUNNING'; $winLine = 'Nexus started, being configured' }
+            }
+        }
+        if ($win -ne 'DONE' -and ((Get-Date) - $lastWin).TotalSeconds -ge 55 -and $C.ENABLE_SSM -eq 'true') {
             $lastWin = Get-Date
             if (Test-SsmOnline $winId) {
                 $inv = Invoke-SsmPowerShell $winId @(

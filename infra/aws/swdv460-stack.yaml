@@ -15,7 +15,7 @@ Metadata:
       - Label: { default: "Instances" }
         Parameters: [RedHatAmiId, WindowsAmiId, RedHatInstanceType, WindowsInstanceType, AvailabilityZone]
       - Label: { default: "Jenkins and Nexus" }
-        Parameters: [JenkinsAdminPassword, NexusAdminPassword, AcceptNexusEula, NexusDownloadUrl, StudentName, InstructorName]
+        Parameters: [JenkinsAdminPassword, NexusAdminPassword, EnableSsm, AcceptNexusEula, NexusDownloadUrl, StudentName, InstructorName]
       - Label: { default: "Network ranges" }
         Parameters: [VpcCidr, PublicSubnetCidr, PrivateSubnetCidr]
 
@@ -77,6 +77,13 @@ Parameters:
     MaxLength: 64
     AllowedPattern: '^[A-Za-z0-9@#*_+=.-]{8,64}$'
     ConstraintDescription: 8-64 characters; letters, digits and @ # * _ + = . - only.
+  EnableSsm:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      "true" creates an IAM role so the deploy script can follow Windows setup through
+      AWS Systems Manager. Use "false" on accounts that do not allow creating IAM roles.
   AcceptNexusEula:
     Type: String
     Default: "false"
@@ -109,6 +116,7 @@ Parameters:
 
 Conditions:
   PickFirstAz: !Equals [!Ref AvailabilityZone, ""]
+  UseSsm: !Equals [!Ref EnableSsm, "true"]
 
 Resources:
   # ---------------------------------------------------------------- network
@@ -236,6 +244,7 @@ Resources:
   # the Windows instance through AWS Systems Manager (no inbound port needed).
   InstanceRole:
     Type: AWS::IAM::Role
+    Condition: UseSsm
     Properties:
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
@@ -248,6 +257,7 @@ Resources:
 
   InstanceProfile:
     Type: AWS::IAM::InstanceProfile
+    Condition: UseSsm
     Properties:
       Roles: [!Ref InstanceRole]
 
@@ -259,7 +269,7 @@ Resources:
       ImageId: !Ref WindowsAmiId
       InstanceType: !Ref WindowsInstanceType
       KeyName: !Ref WindowsKeyPair
-      IamInstanceProfile: !Ref InstanceProfile
+      IamInstanceProfile: !If [UseSsm, !Ref InstanceProfile, !Ref "AWS::NoValue"]
       SubnetId: !Ref PublicSubnet
       SecurityGroupIds: [!Ref PublicSecurityGroup]
       BlockDeviceMappings:
@@ -287,7 +297,7 @@ Resources:
       ImageId: !Ref RedHatAmiId
       InstanceType: !Ref RedHatInstanceType
       KeyName: !Ref RedHatKeyPair
-      IamInstanceProfile: !Ref InstanceProfile
+      IamInstanceProfile: !If [UseSsm, !Ref InstanceProfile, !Ref "AWS::NoValue"]
       SubnetId: !Ref PublicSubnet
       SecurityGroupIds: [!Ref PublicSecurityGroup]
       Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-redhat" }]

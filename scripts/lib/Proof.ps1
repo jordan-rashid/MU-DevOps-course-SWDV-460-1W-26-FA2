@@ -212,10 +212,14 @@ function Save-LinuxGccProof {
 }
 
 function Save-WindowsGccProof([string] $WindowsPassword) {
-    $winId = Get-StackOutput 'WindowsInstanceId'
-    $inv = Invoke-SsmPowerShell $winId @('& C:\cygwin64\bin\bash.exe -l /cygdrive/c/swdv460/verify-gcc-cygwin.sh 2>&1') 300
-    $text = if ($inv) { $inv.StandardOutputContent } else { 'Systems Manager did not return output.' }
-    Save-Text '02-windows-cygwin-gcc.txt' 'Cygwin gcc on the Windows Server 2016 instance' @($text -split "`r?`n")
+    if ($C.ENABLE_SSM -eq 'true') {
+        $winId = Get-StackOutput 'WindowsInstanceId'
+        $inv = Invoke-SsmPowerShell $winId @('& C:\cygwin64\bin\bash.exe -l /cygdrive/c/swdv460/verify-gcc-cygwin.sh 2>&1') 300
+        $text = if ($inv) { $inv.StandardOutputContent } else { 'Systems Manager did not return output.' }
+        Save-Text '02-windows-cygwin-gcc.txt' 'Cygwin gcc on the Windows Server 2016 instance' @($text -split "`r?`n")
+    } else {
+        Note 'This AWS account has no Systems Manager role, so the Windows gcc proof is the Remote Desktop screenshot only'
+    }
 
     if (-not $WindowsPassword) { Warn 'No Windows password yet - skipping the Remote Desktop screenshot'; return }
     # Real screenshot: a Remote Desktop session; the gcc check opens automatically at sign-in
