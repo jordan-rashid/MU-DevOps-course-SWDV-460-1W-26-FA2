@@ -1,0 +1,10 @@
+# secrets - never commit
+swdv460.config
+ACCESS-INFO.md
+keys/
+*.pem
+# build output
+build/
+
+# local proof output (contains IPs)
+proof/

@@ -1,0 +1,35 @@
+# SWDV 460 deploy settings. deploy.bat creates swdv460.config from this file automatically.
+# swdv460.config is in .gitignore and is never pushed. Keep every value in double quotes.
+# "auto" means the script works the value out for you.
+
+AWS_REGION="us-east-1"
+STACK_NAME="swdv460"
+
+# Who may reach SSH / RDP / Jenkins / Nexus.
+# HOME_IP is replaced automatically with the public IP this PC is using when you deploy.
+HOME_IP="107.204.84.53"
+# SAMPLE address (documentation-only range) - replace with the instructor's real IP before grading
+INSTRUCTOR_IP="203.0.113.10"
+
+# The GitHub repo the kit is pushed to (created if it does not exist and you own it)
+GITHUB_OWNER="jordan-rashid"
+GITHUB_REPO="MU-DevOps-course-SWDV-460-1W-26-FA2"
+GITHUB_BRANCH="main"
+
+# Names used in the Jenkins job names and descriptions
+STUDENT_NAME="Jordan Rashid"
+INSTRUCTOR_NAME="Joseph Gradecki"
+
+# "auto" picks the largest free-tier type your account allows
+# (Windows: m7i-flex.large > c7i-flex.large > t3.small > t3.micro; RedHat: t3.small > t3.micro)
+REDHAT_INSTANCE_TYPE="auto"
+WINDOWS_INSTANCE_TYPE="auto"
+AVAILABILITY_ZONE="auto"
+
+# Generated and saved here automatically if left blank. 8-64 chars: letters, digits and @ # * _ + = . -
+JENKINS_ADMIN_PASSWORD=""
+NEXUS_ADMIN_PASSWORD=""
+
+# "ask" shows you the Nexus Community Edition license during deploy and asks you to type yes.
+# "true" accepts it without asking (only if you have already read it).
+ACCEPT_NEXUS_EULA="ask"

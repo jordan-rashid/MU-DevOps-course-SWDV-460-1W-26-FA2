@@ -1,0 +1,338 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  SWDV 460 (Jordan Rashid) - VPC with public and private subnets, Internet gateway,
+  public route table, one security group, two key pairs, a RedHat EC2 instance
+  (gcc + Jenkins) and a Windows Server 2016 EC2 instance with a 60 GB disk
+  (Cygwin gcc + Nexus Repository).
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: "Who may connect" }
+        Parameters: [HomeIp, InstructorIp]
+      - Label: { default: "GitHub repository (this repo, pushed to GitHub first)" }
+        Parameters: [GitHubOwner, GitHubRepo, GitHubBranch]
+      - Label: { default: "Instances" }
+        Parameters: [RedHatAmiId, WindowsAmiId, RedHatInstanceType, WindowsInstanceType, AvailabilityZone]
+      - Label: { default: "Jenkins and Nexus" }
+        Parameters: [JenkinsAdminPassword, NexusAdminPassword, AcceptNexusEula, NexusDownloadUrl, StudentName, InstructorName]
+      - Label: { default: "Network ranges" }
+        Parameters: [VpcCidr, PublicSubnetCidr, PrivateSubnetCidr]
+
+Parameters:
+  HomeIp:
+    Type: String
+    Default: 107.204.84.53
+    Description: Your home computer's public IPv4 address (no /32).
+    AllowedPattern: '^(\d{1,3}\.){3}\d{1,3}$'
+  InstructorIp:
+    Type: String
+    Description: The instructor's PC public IPv4 address (no /32).
+    AllowedPattern: '^(\d{1,3}\.){3}\d{1,3}$'
+
+  GitHubOwner:
+    Type: String
+    Default: jordan-rashid
+  GitHubRepo:
+    Type: String
+    Default: MU-DevOps-course-SWDV-460-1W-26-FA2
+  GitHubBranch:
+    Type: String
+    Default: main
+
+  RedHatAmiId:
+    Type: AWS::EC2::Image::Id
+    Description: RHEL 9 x86_64 AMI. The deploy script looks this up for you.
+  WindowsAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-windows-latest/Windows_Server-2016-English-Full-Base
+  RedHatInstanceType:
+    Type: String
+    Default: t3.micro
+    AllowedValues: [t2.micro, t3.micro, t3.small, c7i-flex.large, m7i-flex.large]
+  WindowsInstanceType:
+    Type: String
+    Default: t3.micro
+    AllowedValues: [t2.micro, t3.micro, t3.small, c7i-flex.large, m7i-flex.large]
+    Description: >-
+      Nexus needs about 4 GB of RAM to run well. Accounts created on or after 15 July 2025
+      can use m7i-flex.large or c7i-flex.large on the free plan; older accounts only have
+      t2.micro / t3.micro free (Nexus will be very slow there).
+  AvailabilityZone:
+    Type: String
+    Default: ""
+    Description: Leave blank to use the region's first AZ.
+
+  JenkinsAdminPassword:
+    Type: String
+    NoEcho: true
+    MinLength: 8
+    MaxLength: 64
+    AllowedPattern: '^[A-Za-z0-9@#*_+=.-]{8,64}$'
+    ConstraintDescription: 8-64 characters; letters, digits and @ # * _ + = . - only.
+  NexusAdminPassword:
+    Type: String
+    NoEcho: true
+    MinLength: 8
+    MaxLength: 64
+    AllowedPattern: '^[A-Za-z0-9@#*_+=.-]{8,64}$'
+    ConstraintDescription: 8-64 characters; letters, digits and @ # * _ + = . - only.
+  AcceptNexusEula:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      "true" means you have read and accept the Sonatype Nexus Repository Community Edition
+      EULA, and the setup script accepts it for you. Uploads are blocked until it is accepted.
+  NexusDownloadUrl:
+    Type: String
+    Default: https://download.sonatype.com/nexus/3/nexus-3.99.0-15-win-x86_64.zip
+  StudentName:
+    Type: String
+    Default: Jordan Rashid
+    AllowedPattern: '^[A-Za-z .,-]{1,60}$'
+  InstructorName:
+    Type: String
+    Default: ""
+    AllowedPattern: '^[A-Za-z .,-]{0,60}$'
+    Description: Put into the Jenkins job descriptions (letters, spaces, . , - only).
+
+  VpcCidr:
+    Type: String
+    Default: 10.46.0.0/16
+  PublicSubnetCidr:
+    Type: String
+    Default: 10.46.1.0/24
+  PrivateSubnetCidr:
+    Type: String
+    Default: 10.46.2.0/24
+
+Conditions:
+  PickFirstAz: !Equals [!Ref AvailabilityZone, ""]
+
+Resources:
+  # ---------------------------------------------------------------- network
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCidr
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-vpc" }]
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-igw" }]
+
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref PublicSubnetCidr
+      AvailabilityZone: !If [PickFirstAz, !Select [0, !GetAZs ""], !Ref AvailabilityZone]
+      MapPublicIpOnLaunch: true
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-public-subnet" }]
+
+  PrivateSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: !Ref PrivateSubnetCidr
+      AvailabilityZone: !If [PickFirstAz, !Select [0, !GetAZs ""], !Ref AvailabilityZone]
+      MapPublicIpOnLaunch: false
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-private-subnet" }]
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-public-rt" }]
+
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetRouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet
+      RouteTableId: !Ref PublicRouteTable
+
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-private-rt" }]
+
+  PrivateSubnetRouteAssoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnet
+      RouteTableId: !Ref PrivateRouteTable
+
+  # ---------------------------------------------------------------- security
+  PublicSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: SWDV 460 public access - home PC and instructor PC only
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        # RedHat: SSH and Jenkins
+        - { IpProtocol: tcp, FromPort: 22,   ToPort: 22,   CidrIp: !Sub "${HomeIp}/32",       Description: SSH from home PC }
+        - { IpProtocol: tcp, FromPort: 22,   ToPort: 22,   CidrIp: !Sub "${InstructorIp}/32", Description: SSH from instructor PC }
+        - { IpProtocol: tcp, FromPort: 8080, ToPort: 8080, CidrIp: !Sub "${HomeIp}/32",       Description: Jenkins from home PC }
+        - { IpProtocol: tcp, FromPort: 8080, ToPort: 8080, CidrIp: !Sub "${InstructorIp}/32", Description: Jenkins from instructor PC }
+        # Windows: RDP and Nexus
+        - { IpProtocol: tcp, FromPort: 3389, ToPort: 3389, CidrIp: !Sub "${HomeIp}/32",       Description: RDP from home PC }
+        - { IpProtocol: tcp, FromPort: 3389, ToPort: 3389, CidrIp: !Sub "${InstructorIp}/32", Description: RDP from instructor PC }
+        - { IpProtocol: tcp, FromPort: 8081, ToPort: 8081, CidrIp: !Sub "${HomeIp}/32",       Description: Nexus from home PC }
+        - { IpProtocol: tcp, FromPort: 8081, ToPort: 8081, CidrIp: !Sub "${InstructorIp}/32", Description: Nexus from instructor PC }
+        # Ping
+        - { IpProtocol: icmp, FromPort: 8, ToPort: -1, CidrIp: !Sub "${HomeIp}/32",       Description: Ping from home PC }
+        - { IpProtocol: icmp, FromPort: 8, ToPort: -1, CidrIp: !Sub "${InstructorIp}/32", Description: Ping from instructor PC }
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-public-sg" }]
+
+  # Jenkins (RedHat) -> Nexus (Windows) inside the VPC
+  NexusFromJenkins:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref PublicSecurityGroup
+      IpProtocol: tcp
+      FromPort: 8081
+      ToPort: 8081
+      SourceSecurityGroupId: !Ref PublicSecurityGroup
+      Description: Nexus from Jenkins inside the VPC
+
+  # ---------------------------------------------------------------- key pairs
+  # CloudFormation stores each private key in SSM Parameter Store at
+  # /ec2/keypair/<KeyPairId>; the deploy script downloads them to ./keys/.
+  WindowsKeyPair:
+    Type: AWS::EC2::KeyPair
+    Properties:
+      KeyName: !Sub "${AWS::StackName}-windows-key"
+      KeyType: rsa
+      KeyFormat: pem
+
+  RedHatKeyPair:
+    Type: AWS::EC2::KeyPair
+    Properties:
+      KeyName: !Sub "${AWS::StackName}-redhat-key"
+      KeyType: rsa
+      KeyFormat: pem
+
+  # ---------------------------------------------------------------- SSM access
+  # Lets the deploy script check setup progress, collect proof and re-run setup on
+  # the Windows instance through AWS Systems Manager (no inbound port needed).
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref InstanceRole]
+
+  # ---------------------------------------------------------------- instances
+  WindowsInstance:
+    Type: AWS::EC2::Instance
+    DependsOn: PublicDefaultRoute   # needs the Internet to download Cygwin and Nexus
+    Properties:
+      ImageId: !Ref WindowsAmiId
+      InstanceType: !Ref WindowsInstanceType
+      KeyName: !Ref WindowsKeyPair
+      IamInstanceProfile: !Ref InstanceProfile
+      SubnetId: !Ref PublicSubnet
+      SecurityGroupIds: [!Ref PublicSecurityGroup]
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            VolumeSize: 60
+            VolumeType: gp3
+            DeleteOnTermination: true
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-windows2016" }]
+      UserData:
+        Fn::Base64: !Sub |
+          <powershell>
+          $ErrorActionPreference = 'Stop'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          New-Item -ItemType Directory -Force -Path C:\swdv460 | Out-Null
+          $script = 'C:\swdv460\setup-windows.ps1'
+          Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/${GitHubOwner}/${GitHubRepo}/${GitHubBranch}/infra/windows/setup-windows.ps1' -OutFile $script
+          & $script -NexusAdminPassword '${NexusAdminPassword}' -NexusDownloadUrl '${NexusDownloadUrl}' -AcceptNexusEula '${AcceptNexusEula}'
+          </powershell>
+
+  RedHatInstance:
+    Type: AWS::EC2::Instance
+    DependsOn: PublicDefaultRoute
+    Properties:
+      ImageId: !Ref RedHatAmiId
+      InstanceType: !Ref RedHatInstanceType
+      KeyName: !Ref RedHatKeyPair
+      IamInstanceProfile: !Ref InstanceProfile
+      SubnetId: !Ref PublicSubnet
+      SecurityGroupIds: [!Ref PublicSecurityGroup]
+      Tags: [{ Key: Name, Value: !Sub "${AWS::StackName}-redhat" }]
+      UserData:
+        Fn::Base64: !Sub
+          - |
+            #!/bin/bash
+            install -m 600 /dev/null /var/log/swdv460-setup.log
+            echo RUNNING > /var/lib/swdv460-status
+            chmod 644 /var/lib/swdv460-status
+            # Lets the deploy script re-run this whole script if a step fails
+            cat > /usr/local/sbin/swdv460-rerun <<'EOF'
+            #!/bin/bash
+            T=$(curl -s -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 300')
+            curl -s -H "X-aws-ec2-metadata-token: $T" http://169.254.169.254/latest/user-data > /root/swdv460-userdata.sh
+            nohup bash /root/swdv460-userdata.sh >/dev/null 2>&1 &
+            EOF
+            chmod 700 /usr/local/sbin/swdv460-rerun
+            exec > >(tee -a /var/log/swdv460-setup.log) 2>&1
+            set -euo pipefail
+            trap 'echo FAILED > /var/lib/swdv460-status' ERR
+            dnf install -y git
+            rm -rf /opt/swdv460
+            git clone --branch '${GitHubBranch}' 'https://github.com/${GitHubOwner}/${GitHubRepo}.git' /opt/swdv460
+            export GITHUB_OWNER='${GitHubOwner}' GITHUB_REPO='${GitHubRepo}' GITHUB_BRANCH='${GitHubBranch}'
+            export JENKINS_ADMIN_PASSWORD='${JenkinsAdminPassword}'
+            export NEXUS_URL='http://${NexusIp}:8081' NEXUS_ADMIN_PASSWORD='${NexusAdminPassword}'
+            export STUDENT_NAME='${StudentName}' INSTRUCTOR_NAME='${InstructorName}'
+            bash /opt/swdv460/infra/linux/setup-redhat.sh
+          - NexusIp: !GetAtt WindowsInstance.PrivateIp
+
+Outputs:
+  VpcId:              { Value: !Ref Vpc }
+  PublicSubnetId:     { Value: !Ref PublicSubnet }
+  PrivateSubnetId:    { Value: !Ref PrivateSubnet }
+  PublicRouteTableId: { Value: !Ref PublicRouteTable }
+  SecurityGroupId:    { Value: !Ref PublicSecurityGroup }
+  RedHatInstanceId:   { Value: !Ref RedHatInstance }
+  RedHatPublicIp:     { Value: !GetAtt RedHatInstance.PublicIp }
+  RedHatPublicDns:    { Value: !GetAtt RedHatInstance.PublicDnsName }
+  WindowsInstanceId:  { Value: !Ref WindowsInstance }
+  WindowsPublicIp:    { Value: !GetAtt WindowsInstance.PublicIp }
+  WindowsPrivateIp:   { Value: !GetAtt WindowsInstance.PrivateIp }
+  RedHatKeyPairId:    { Value: !GetAtt RedHatKeyPair.KeyPairId }
+  WindowsKeyPairId:   { Value: !GetAtt WindowsKeyPair.KeyPairId }
+  JenkinsUrl:         { Value: !Sub "http://${RedHatInstance.PublicIp}:8080/" }
+  GitHubWebhookUrl:   { Value: !Sub "http://${RedHatInstance.PublicIp}:8080/github-webhook/" }
+  NexusUrl:           { Value: !Sub "http://${WindowsInstance.PublicIp}:8081/" }
