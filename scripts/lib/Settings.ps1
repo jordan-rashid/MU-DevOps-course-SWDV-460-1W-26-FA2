@@ -23,11 +23,13 @@ function Resolve-Settings {
     Note "Home IP: $($C.HOME_IP)   Instructor IP: $($C.INSTRUCTOR_IP)"
     if ($C.INSTRUCTOR_IP -eq '203.0.113.10') { Warn 'INSTRUCTOR_IP is the sample address 203.0.113.10 - put the real one in swdv460.config before grading' }
 
-    # Passwords: generate and save if missing
+    # Passwords: recover them from the running servers, or generate and save new ones for a new stack
+    if ($StackExists -and ($C.JENKINS_ADMIN_PASSWORD -notmatch $PwPattern -or $C.NEXUS_ADMIN_PASSWORD -notmatch $PwPattern)) {
+        Restore-StackPasswords
+    }
     foreach ($k in 'JENKINS_ADMIN_PASSWORD', 'NEXUS_ADMIN_PASSWORD') {
         if ($C[$k] -notmatch $PwPattern) {
-            if ($StackExists -and $C[$k]) { Fail "$k in swdv460.config is not valid; restore the password used for the existing stack." }
-            if ($StackExists) { Fail "$k is empty but the stack already exists; put the original password back in swdv460.config." }
+            if ($StackExists) { Fail "$k could not be recovered from the servers. Run destroy.bat, then deploy.bat to start fresh." }
             Set-ConfigValue $k (New-Password)
             Note "Generated $k (saved in swdv460.config)"
         }
@@ -94,5 +96,30 @@ function Import-StackSettings {
     foreach ($k in $map.Keys) { if ($existing[$map[$k]]) { $C[$k] = $existing[$map[$k]] } }
     foreach ($k in 'JENKINS_ADMIN_PASSWORD', 'NEXUS_ADMIN_PASSWORD') {
         if ($C[$k] -notmatch $PwPattern) { Fail "$k is missing from swdv460.config; put the password used for this stack back." }
+    }
+}
+
+# The passwords are part of the RedHat server's start-up script (and Jenkins' settings file); read them back
+function Restore-StackPasswords {
+    Info 'Passwords missing from swdv460.config - recovering them from the running servers'
+    $text = ''
+    $id = Get-StackOutput 'RedHatInstanceId'
+    $b64 = (Invoke-Aws @('ec2', 'describe-instance-attribute', '--instance-id', $id, '--attribute', 'userData',
+                         '--query', 'UserData.Value', '--output', 'text') -AllowFail) -join ''
+    if ($b64 -and $b64 -ne 'None') {
+        try { $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64)) } catch { $text = '' }
+    }
+    if ($text -notmatch 'JENKINS_ADMIN_PASSWORD=') {
+        if (-not (Test-Path (Get-KeyFile 'redhat'))) { Save-Keys }
+        $text = (Invoke-Ssh 'sudo cat /var/lib/jenkins/swdv460.properties' -AllowFail) -join "`n"
+    }
+    $found = @{}
+    if ($text -match "JENKINS_ADMIN_PASSWORD='([^']+)'")   { $found.JENKINS_ADMIN_PASSWORD = $Matches[1] }
+    elseif ($text -match '(?m)^jenkins\.admin\.password=(\S+)') { $found.JENKINS_ADMIN_PASSWORD = $Matches[1] }
+    if ($text -match "NEXUS_ADMIN_PASSWORD='([^']+)'")     { $found.NEXUS_ADMIN_PASSWORD = $Matches[1] }
+    elseif ($text -match '(?m)^nexus\.password=(\S+)')        { $found.NEXUS_ADMIN_PASSWORD = $Matches[1] }
+    foreach ($k in $found.Keys) {
+        Set-ConfigValue $k $found[$k]
+        Note "Recovered $k (saved in swdv460.config)"
     }
 }

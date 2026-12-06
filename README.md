@@ -57,7 +57,7 @@ The browser screenshots come from a hidden Microsoft Edge that signs in to Jenki
 
 `INSTRUCTOR_IP` in `swdv460.config` is a **sample** address (203.0.113.10). Put the instructor's real IP there and run `deploy.bat` again. This only updates the security group; the servers keep running.
 
-## Settings (`swdv460.config`, created automatically, never pushed)
+## Settings (`swdv460.config`, created automatically on the first run, never pushed, not in the zip)
 
 | Setting | Default | Notes |
 |---|---|---|
