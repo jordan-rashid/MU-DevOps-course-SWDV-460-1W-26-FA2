@@ -68,6 +68,10 @@ function Save-WindowScreenshot([IntPtr] $Handle, [string] $Path) {
 }
 
 # ------------------------------------------------------------------ headless Edge (DevTools protocol)
+function Write-BrowserLog([string] $Message) {
+    Add-Content -Path (Join-Path $ProofDir 'browser-debug.log') -Value "$(Get-Date -Format 'HH:mm:ss') $Message"
+}
+
 function Start-Browser {
     $edge = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") |
             Where-Object { Test-Path $_ } | Select-Object -First 1
@@ -76,7 +80,7 @@ function Start-Browser {
     $dir = Join-Path $env:TEMP 'swdv460-edge'
     Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
     $proc = Start-Process -FilePath $edge -PassThru -ArgumentList @('--headless=new', '--disable-gpu', '--no-first-run',
-        '--no-default-browser-check', '--hide-scrollbars', "--remote-debugging-port=$port", "--user-data-dir=`"$dir`"",
+        '--no-default-browser-check', '--hide-scrollbars', '--remote-allow-origins=*', "--remote-debugging-port=$port", "--user-data-dir=`"$dir`"",
         '--window-size=1440,960', 'about:blank')
     $page = $null
     for ($i = 0; $i -lt 30 -and -not $page; $i++) {
@@ -87,9 +91,11 @@ function Start-Browser {
         } catch { }
         if (-not $page) { Start-Sleep -Seconds 1 }
     }
+    Write-BrowserLog "Edge: $edge  port $port  page: $(if ($page) { $page.webSocketDebuggerUrl } else { 'none' })"
     if (-not $page) { Warn 'Headless Edge did not start - skipping browser screenshots'; return $false }
     $ws = New-Object System.Net.WebSockets.ClientWebSocket
     $ws.ConnectAsync([uri] ([string] $page.webSocketDebuggerUrl), [Threading.CancellationToken]::None).GetAwaiter().GetResult()
+    Write-BrowserLog "WebSocket state: $($ws.State)"
     $script:Cdp = @{ Proc = $proc; Ws = $ws; Id = 0 }
     return $true
 }
@@ -110,7 +116,7 @@ function Invoke-Cdp([string] $Method, [hashtable] $Params = @{}, [switch] $Raw) 
         } while (-not $r.EndOfMessage)
         $text = [Text.Encoding]::UTF8.GetString($ms.ToArray())
         if ($text -notmatch ('^\{"id":' + $id + '[,}]')) { continue }   # skip events / other replies
-        if ($text -match '^\{"id":\d+,"error"') { throw "Browser command $Method failed: $text" }
+        if ($text -match '^\{"id":\d+,"error"') { Write-BrowserLog "$Method error: $text"; throw "Browser command $Method failed: $text" }
         if ($Raw) { return $text }
         return ($text | ConvertFrom-Json).result
     }
@@ -121,6 +127,7 @@ function Invoke-PageScript([string] $Js) {
 }
 
 function Show-Page([string] $Url, [int] $Settle = 3) {
+    Write-BrowserLog "Navigate $Url"
     $null = Invoke-Cdp 'Page.navigate' @{ url = $Url }
     for ($i = 0; $i -lt 40; $i++) {
         Start-Sleep -Milliseconds 750
@@ -347,8 +354,19 @@ function Save-BrowserScreenshots($Builds) {
         Show-Page "${nexus}service/rest/v1/search/assets?repository=swdv460-raw" 2; $null = Save-PageScreenshot (Join-Path $ProofDir '18-nexus-artifacts-api.png') -FullPage
     } catch {
         Warn "Browser screenshots stopped early: $($_.Exception.Message)"
+        Write-BrowserLog "FAILED: $($_.Exception.ToString())"
+        Write-BrowserLog "At: $($_.InvocationInfo.PositionMessage)"
     } finally {
         Stop-Browser
+    }
+    # The two screenshots Canvas asks for; if either is missing, open the pages so they can be captured by hand
+    $needed = @('14-jenkins-automated-console.png', '17-nexus-swdv460-raw.png')
+    $missing = @($needed | Where-Object { -not (Test-Path (Join-Path $ProofDir $_)) })
+    if ($missing.Count -gt 0) {
+        Warn "Missing $($missing -join ', ') - opening the pages in your browser so you can capture them with Win+Shift+S"
+        Note "(details for me are in proof\browser-debug.log)"
+        if ($Builds.AutoBuild) { Start-Process ((Get-JobUrl "SWDV 460 Automated - $($C.STUDENT_NAME.ToUpper())") + "$($Builds.AutoBuild)/console") }
+        Start-Process ((Get-StackOutput 'NexusUrl') + '#browse/browse:swdv460-raw')
     }
 }
 
